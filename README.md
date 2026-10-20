@@ -26,6 +26,7 @@ An archive with its own `lib/libx264.a` or `lib/libx265.a` links with that one a
 - `FFMPEG_BINARIES_URL` overrides the download URL template (`{tag}`, `{key}`; `file://` works).
 - `FFMPEG_BINARIES_CACHE` is where downloads are kept (default: the user cache directory).
 - `FFMPEG_BINARIES_EXPORT_DIR` makes a source build write its archive there.
+- `FFMPEG_BINARIES_BUNDLE_LIBS` lists static libraries an exported archive carries in `lib/`.
 
 ### Releasing
 
