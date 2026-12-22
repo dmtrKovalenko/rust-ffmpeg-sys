@@ -19,6 +19,13 @@ doctest = false
 [dependencies]
 libc = "0.2"
 
+[[test]]
+name = "prebuilt"
+path = "build_prebuilt.rs"
+
+[dev-dependencies]
+pkg-config = "0.3"
+
 [build-dependencies]
 num_cpus   = "1.17"
 cc         = "1.3"
