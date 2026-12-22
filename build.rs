@@ -1128,15 +1128,13 @@ fn main() {
             search().join("lib").to_string_lossy()
         );
         link_to_libraries(statik, &target_os);
-        if fs::metadata(search().join("lib").join("libavutil.a")).is_err() {
+        if !prebuilt::reuse_or_install(&search(), statik) {
             fs::create_dir_all(output()).expect("failed to create build directory");
-            if !(statik && prebuilt::try_install(&search())) {
-                fetch().unwrap();
-                build(sysroot.as_deref()).unwrap();
-                prebuilt::save_extralibs(&source().join("ffbuild/config.mak"), &search())
-                    .expect("failed to save EXTRALIBS");
-                prebuilt::export(&search()).expect("failed to export the FFmpeg binaries");
-            }
+            fetch().unwrap();
+            build(sysroot.as_deref()).unwrap();
+            prebuilt::save_extralibs(&source().join("ffbuild/config.mak"), &search())
+                .expect("failed to save EXTRALIBS");
+            prebuilt::export(&search()).expect("failed to export the FFmpeg binaries");
         }
 
         // Check additional required libraries.

@@ -35,6 +35,7 @@ pub const EXTRALIBS_FILE: &str = "extralibs.txt";
 
 pub fn rerun_if_env_changed() {
     for var in [
+        "NM",
         "FFMPEG_BINARIES_URL",
         "FFMPEG_FORCE_BUILD",
         "FFMPEG_BINARIES_CACHE",
@@ -79,11 +80,87 @@ pub fn key() -> String {
     }
 }
 
-/// Tries to download and unpack prebuilt binaries into `dist`. Returns `false` when FFmpeg has to
-/// be compiled from source.
-pub fn try_install(dist: &Path) -> bool {
-    if env::var_os("FFMPEG_FORCE_BUILD").is_some()
-        || env::var_os("FFMPEG_MARCH").is_some()
+// x264 changes the exported encoder symbol with every ABI build. Read the actual
+// reference so this also works with older archives that carry no version metadata.
+fn check_x264_symbols(symbols: &str, version: &str) -> io::Result<()> {
+    // x264.pc reports 0.<X264_BUILD>.<revision>.
+    let installed = version
+        .split('.')
+        .nth(1)
+        .and_then(|s| s.parse::<u32>().ok())
+        .ok_or_else(|| io::Error::other(format!("unknown x264 version {version}")))?;
+    let required = symbols
+        .split_whitespace()
+        .find_map(|symbol| {
+            // Mach-O prefixes C symbols with an underscore.
+            symbol
+                .trim_start_matches('_')
+                .strip_prefix("x264_encoder_open_")?
+                .parse::<u32>()
+                .ok()
+        })
+        .ok_or_else(|| io::Error::other("missing x264 encoder symbol in libavcodec.a"))?;
+    if required != installed {
+        return Err(io::Error::other(format!(
+            "FFmpeg requires x264 build {required}, installed build is {installed}"
+        )));
+    }
+    Ok(())
+}
+
+fn check_x264(dist: &Path) -> io::Result<()> {
+    if env::var_os("CARGO_FEATURE_BUILD_LIB_X264").is_none() {
+        return Ok(());
+    }
+    let x264 = pkg_config::Config::new()
+        .cargo_metadata(false)
+        .probe("x264")
+        .map_err(io::Error::other)?;
+    if let Ok(dir) = pkg_config::get_variable("x264", "pcfiledir") {
+        let pc = Path::new(&dir).join("x264.pc");
+        if pc.is_file() {
+            println!("cargo:rerun-if-changed={}", pc.display());
+        }
+    }
+    let output = Command::new(env::var_os("NM").unwrap_or_else(|| "nm".into()))
+        .arg("-u")
+        .arg(dist.join("lib/libavcodec.a"))
+        .output()?;
+    if !output.status.success() {
+        return Err(io::Error::other("nm could not inspect libavcodec.a"));
+    }
+    check_x264_symbols(&String::from_utf8_lossy(&output.stdout), &x264.version)
+}
+
+/// Recheck a previous installation too, since OUT_DIR survives build script reruns.
+pub fn reuse_or_install(dist: &Path, statik: bool) -> bool {
+    let cached = dist.join("lib/libavutil.a").exists();
+    if env::var_os("FFMPEG_FORCE_BUILD").is_some() {
+        if cached {
+            fs::remove_dir_all(dist).expect("failed to remove previous FFmpeg build");
+        }
+        return false;
+    }
+    if !cached && (!statik || !try_install(dist)) {
+        return false;
+    }
+    if let Err(err) = check_x264(dist) {
+        println!("cargo:warning={err}, compiling FFmpeg from source");
+        fs::remove_dir_all(dist).expect("failed to remove incompatible FFmpeg libraries");
+        return false;
+    }
+    if !cached {
+        println!(
+            "cargo:warning=Using prebuilt FFmpeg binaries {}/{}",
+            tag(),
+            key()
+        );
+    }
+    true
+}
+
+fn try_install(dist: &Path) -> bool {
+    if env::var_os("FFMPEG_MARCH").is_some()
         || env::var_os("FFMPEG_MTUNE").is_some()
         || env::var_os("FFMPEG_BINARIES_EXPORT_DIR").is_some()
     {
@@ -97,10 +174,7 @@ pub fn try_install(dist: &Path) -> bool {
         .replace("{key}", &key);
 
     match install(&url, &key, dist) {
-        Ok(()) => {
-            println!("cargo:warning=Using prebuilt FFmpeg binaries {tag}/{key}");
-            true
-        }
+        Ok(()) => true,
         Err(err) => {
             println!("No prebuilt FFmpeg binaries at {url} ({err}), compiling from source");
             let _ = fs::remove_dir_all(dist);
@@ -225,5 +299,28 @@ fn run(command: &mut Command) -> io::Result<()> {
             "{command:?} failed: {}",
             String::from_utf8_lossy(&output.stderr).trim()
         )))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::check_x264_symbols;
+
+    #[test]
+    fn matches_linux_and_macos_symbols() {
+        for symbol in ["U x264_encoder_open_163", "U _x264_encoder_open_163"] {
+            assert!(check_x264_symbols(symbol, "0.163.3060").is_ok());
+            let err = check_x264_symbols(symbol, "0.164.3108").unwrap_err();
+            assert!(
+                err.to_string()
+                    .contains("requires x264 build 163, installed build is 164")
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_unverified_builds() {
+        assert!(check_x264_symbols("U x264_encoder_close", "0.164.3108").is_err());
+        assert!(check_x264_symbols("U x264_encoder_open_164", "unknown").is_err());
     }
 }

@@ -13,9 +13,12 @@ A word on versioning: major and minor versions track major and minor versions of
 [fframes](https://github.com/dmtrKovalenko/fframes). With the `build` and `static` features the
 build script first downloads a static FFmpeg matching the target and the enabled features from
 the [`binaries-<version>` release](https://github.com/dmtrKovalenko/rust-ffmpeg-sys/releases)
-and only compiles FFmpeg from source when there is none. Archives are built by
+and compiles FFmpeg from source when there is no compatible archive. Archives are built by
 `.github/workflows/binaries.yml` for macOS (arm64, x86_64) and Linux (x86_64, arm64) with the
 codec sets fframes uses. External codec libraries (x264, x265) still come from the system.
+For x264, the build script checks the encoder symbol required by `libavcodec.a` using
+`nm -u` (override with `NM`) against the build number reported by `pkg-config`.
+A mismatch or an unverifiable build triggers a source build against the local x264.
 
 - `FFMPEG_FORCE_BUILD=1` always compiles from source (so do `FFMPEG_MARCH`/`FFMPEG_MTUNE`, the
   archives are compiled with `build-portable`).
