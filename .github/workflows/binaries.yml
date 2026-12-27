@@ -66,22 +66,21 @@ jobs:
           - { triple: x86_64-apple-darwin, os: macos-15-intel, deployment: "10.13" }
           - { triple: x86_64-unknown-linux-gnu, os: ubuntu-22.04 }
           - { triple: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm }
-        # The codec features fframes-media turns on (it always adds build, static).
-        features:
+        # The features fframes-media turns on (it always adds build, static). Not libvpx: it checks
+        # its ABI version when an encoder opens, so an archive compiled against another libvpx
+        # links, but fails at run time.
+        codecs:
           - ""
           - "build-lib-x264,build-license-gpl"
+          - "build-lib-x265,build-license-gpl"
           - "build-lib-x264,build-lib-x265,build-license-gpl"
-          - "build-videotoolbox"
-          - "build-lib-x264,build-license-gpl,build-videotoolbox"
-          - "build-lib-x264,build-lib-x265,build-license-gpl,build-videotoolbox"
+        hardware: ["", "build-videotoolbox", "build-vulkan"]
         exclude:
-          - { target: { triple: x86_64-unknown-linux-gnu, os: ubuntu-22.04 }, features: "build-videotoolbox" }
-          - { target: { triple: x86_64-unknown-linux-gnu, os: ubuntu-22.04 }, features: "build-lib-x264,build-license-gpl,build-videotoolbox" }
-          - { target: { triple: x86_64-unknown-linux-gnu, os: ubuntu-22.04 }, features: "build-lib-x264,build-lib-x265,build-license-gpl,build-videotoolbox" }
-          - { target: { triple: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm }, features: "build-videotoolbox" }
-          - { target: { triple: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm }, features: "build-lib-x264,build-license-gpl,build-videotoolbox" }
-          - { target: { triple: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm }, features: "build-lib-x264,build-lib-x265,build-license-gpl,build-videotoolbox" }
-    name: ${{ matrix.target.triple }} [${{ matrix.features }}]
+          - { target: { triple: x86_64-unknown-linux-gnu, os: ubuntu-22.04 }, hardware: "build-videotoolbox" }
+          - { target: { triple: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm }, hardware: "build-videotoolbox" }
+          - { target: { triple: aarch64-apple-darwin, os: macos-15, deployment: "11.0" }, hardware: "build-vulkan" }
+          - { target: { triple: x86_64-apple-darwin, os: macos-15-intel, deployment: "10.13" }, hardware: "build-vulkan" }
+    name: ${{ matrix.target.triple }} [${{ matrix.codecs }} ${{ matrix.hardware }}]
     runs-on: ${{ matrix.target.os }}
     env:
       MACOSX_DEPLOYMENT_TARGET: ${{ matrix.target.deployment }}
@@ -100,11 +99,18 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends nasm pkg-config clang libx264-dev libx265-dev
 
+      # FFmpeg needs newer headers than Ubuntu 22.04 has. It loads the Vulkan library at run time.
+      - name: Install the Vulkan headers
+        if: matrix.hardware == 'build-vulkan'
+        run: |
+          git clone -q --depth 1 -b vulkan-sdk-1.4.357.0 https://github.com/KhronosGroup/Vulkan-Headers.git "$RUNNER_TEMP/vulkan-headers"
+          sudo cp -r "$RUNNER_TEMP/vulkan-headers/include/." /usr/local/include/
+
       - name: Compile FFmpeg
-        run: cargo build --release --target ${{ matrix.target.triple }} --features "build,static,build-portable,${{ matrix.features }}"
+        run: cargo build --release --target ${{ matrix.target.triple }} --features "build,static,build-portable,${{ matrix.codecs }},${{ matrix.hardware }}"
 
       - name: Link the tests against it
-        run: cargo test --release --target ${{ matrix.target.triple }} --features "build,static,build-portable,${{ matrix.features }}"
+        run: cargo test --release --target ${{ matrix.target.triple }} --features "build,static,build-portable,${{ matrix.codecs }},${{ matrix.hardware }}"
 
       - name: Upload
         if: github.ref == 'refs/heads/fframes-release'
@@ -126,6 +132,8 @@ jobs:
         include:
           - { os: ubuntu-24.04, features: "", expect: "Using prebuilt FFmpeg binaries" }
           - { os: ubuntu-24.04, features: "build-lib-x264,build-lib-x265,build-license-gpl", expect: "FFmpeg requires x264 build" }
+          - { os: ubuntu-24.04, features: "build-lib-x265,build-license-gpl", expect: "Using prebuilt FFmpeg binaries" }
+          - { os: ubuntu-24.04, features: "build-vulkan", expect: "Using prebuilt FFmpeg binaries" }
           - { os: macos-15, features: "build-lib-x264,build-license-gpl,build-videotoolbox", expect: "Using prebuilt FFmpeg binaries" }
     name: verify ${{ matrix.os }} [${{ matrix.features }}]
     runs-on: ${{ matrix.os }}

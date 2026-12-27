@@ -24,3 +24,10 @@ fn links_x264() {
 fn links_x265() {
     assert!(has_encoder(c"libx265"));
 }
+
+#[cfg(feature = "build-vulkan")]
+#[test]
+fn has_vulkan_encoders() {
+    assert!(has_encoder(c"h264_vulkan"));
+    assert!(has_encoder(c"hevc_vulkan"));
+}
