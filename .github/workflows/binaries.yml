@@ -209,7 +209,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends clang
       - uses: actions/download-artifact@v4
         with:
-          path: archives
+          # outside of the checkout, cargo publish refuses untracked files
+          path: ${{ runner.temp }}/archives
           merge-multiple: true
       # Again, because a failed job can be started again after the crate was published.
       - run: ci/check-unpublished.sh
@@ -221,7 +222,7 @@ jobs:
           gh release view "$tag" > /dev/null 2>&1 || gh release create "$tag" \
             --target "$GITHUB_SHA" --prerelease --title "$tag" \
             --notes "Prebuilt static FFmpeg libraries downloaded by the ffmpeg-sys-fframes build script."
-          gh release upload "$tag" archives/ffmpeg-*.tar.gz --clobber
+          gh release upload "$tag" "$RUNNER_TEMP"/archives/ffmpeg-*.tar.gz --clobber
       - id: auth
         uses: rust-lang/crates-io-auth-action@v1
       # Compiles the packaged crate with an archive downloaded from the release first.
