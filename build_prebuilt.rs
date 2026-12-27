@@ -80,53 +80,61 @@ pub fn key() -> String {
     }
 }
 
-// x264 changes the exported encoder symbol with every ABI build. Read the actual
-// reference so this also works with older archives that carry no version metadata.
-fn check_x264_symbols(symbols: &str, version: &str) -> io::Result<()> {
-    // x264.pc reports 0.<X264_BUILD>.<revision>.
-    let installed = version
-        .split('.')
-        .nth(1)
-        .and_then(|s| s.parse::<u32>().ok())
-        .ok_or_else(|| io::Error::other(format!("unknown x264 version {version}")))?;
-    let required = symbols
-        .split_whitespace()
-        .find_map(|symbol| {
-            // Mach-O prefixes C symbols with an underscore.
-            symbol
-                .trim_start_matches('_')
-                .strip_prefix("x264_encoder_open_")?
-                .parse::<u32>()
-                .ok()
-        })
-        .ok_or_else(|| io::Error::other("missing x264 encoder symbol in libavcodec.a"))?;
+/// Finds the ABI build a library wants in its undefined symbols, e.g. 165 in
+/// `x264_encoder_open_165`.
+fn required_build(symbols: &str, prefix: &str) -> Option<u32> {
+    symbols.split_whitespace().find_map(|symbol| {
+        // Mach-O prefixes C symbols with an underscore.
+        symbol
+            .trim_start_matches('_')
+            .strip_prefix(prefix)?
+            .parse()
+            .ok()
+    })
+}
+
+/// x264.pc reports 0.<X264_BUILD>.<revision>.
+fn x264_build(version: &str) -> Option<u32> {
+    version.split('.').nth(1)?.parse().ok()
+}
+
+/// x265.pc has only the release (4.3), the ABI build is in x265_config.h.
+fn x265_build(config: &str) -> Option<u32> {
+    config.lines().find_map(|line| {
+        let mut words = line.split_whitespace();
+        (words.next() == Some("#define") && words.next() == Some("X265_BUILD"))
+            .then(|| words.next()?.parse().ok())?
+    })
+}
+
+fn check_build(name: &str, required: Option<u32>, installed: Option<u32>) -> io::Result<()> {
+    let required = required
+        .ok_or_else(|| io::Error::other(format!("missing {name} symbol in libavcodec.a")))?;
+    let installed =
+        installed.ok_or_else(|| io::Error::other(format!("unknown installed {name} build")))?;
     if required != installed {
         return Err(io::Error::other(format!(
-            "FFmpeg requires x264 build {required}, installed build is {installed}"
+            "FFmpeg requires {name} build {required}, installed build is {installed}"
         )));
     }
     Ok(())
 }
 
-fn check_x264(dist: &Path) -> io::Result<()> {
-    if env::var_os("CARGO_FEATURE_BUILD_LIB_X264").is_none() {
-        return Ok(());
-    }
-    // An archive that carries its own static x264 links with that one: `dist/lib` comes before
+/// x264 and x265 put their ABI build into the name of an exported function, so FFmpeg links only
+/// with the build it was compiled against. Reads the actual reference, so this also works with
+/// older archives that carry no version metadata.
+fn check_external_codecs(dist: &Path) -> io::Result<()> {
+    // An archive that carries its own static library links with that one: `dist/lib` comes before
     // the system's libraries, so the installed version doesn't matter.
-    if dist.join("lib/libx264.a").is_file() {
+    let from_system = |feature: &str, lib: &str| {
+        env::var_os(feature).is_some() && !dist.join("lib").join(lib).is_file()
+    };
+    let x264 = from_system("CARGO_FEATURE_BUILD_LIB_X264", "libx264.a");
+    let x265 = from_system("CARGO_FEATURE_BUILD_LIB_X265", "libx265.a");
+    if !x264 && !x265 {
         return Ok(());
     }
-    let x264 = pkg_config::Config::new()
-        .cargo_metadata(false)
-        .probe("x264")
-        .map_err(io::Error::other)?;
-    if let Ok(dir) = pkg_config::get_variable("x264", "pcfiledir") {
-        let pc = Path::new(&dir).join("x264.pc");
-        if pc.is_file() {
-            println!("cargo:rerun-if-changed={}", pc.display());
-        }
-    }
+
     let output = Command::new(env::var_os("NM").unwrap_or_else(|| "nm".into()))
         .arg("-u")
         .arg(dist.join("lib/libavcodec.a"))
@@ -134,7 +142,37 @@ fn check_x264(dist: &Path) -> io::Result<()> {
     if !output.status.success() {
         return Err(io::Error::other("nm could not inspect libavcodec.a"));
     }
-    check_x264_symbols(&String::from_utf8_lossy(&output.stdout), &x264.version)
+    let symbols = String::from_utf8_lossy(&output.stdout);
+
+    if x264 {
+        let version = probe("x264")?;
+        let required = required_build(&symbols, "x264_encoder_open_");
+        check_build("x264", required, x264_build(&version))?;
+    }
+    if x265 {
+        probe("x265")?;
+        let include = pkg_config::get_variable("x265", "includedir").map_err(io::Error::other)?;
+        let header = Path::new(&include).join("x265_config.h");
+        println!("cargo:rerun-if-changed={}", header.display());
+        let required = required_build(&symbols, "x265_api_get_");
+        check_build("x265", required, x265_build(&fs::read_to_string(header)?))?;
+    }
+    Ok(())
+}
+
+/// Version of an installed library. Reruns the build script when its pkg-config file changes.
+fn probe(name: &str) -> io::Result<String> {
+    let library = pkg_config::Config::new()
+        .cargo_metadata(false)
+        .probe(name)
+        .map_err(io::Error::other)?;
+    if let Ok(dir) = pkg_config::get_variable(name, "pcfiledir") {
+        let pc = Path::new(&dir).join(format!("{name}.pc"));
+        if pc.is_file() {
+            println!("cargo:rerun-if-changed={}", pc.display());
+        }
+    }
+    Ok(library.version)
 }
 
 /// Recheck a previous installation too, since OUT_DIR survives build script reruns.
@@ -149,7 +187,7 @@ pub fn reuse_or_install(dist: &Path, statik: bool) -> bool {
     if !cached && (!statik || !try_install(dist)) {
         return false;
     }
-    if let Err(err) = check_x264(dist) {
+    if let Err(err) = check_external_codecs(dist) {
         println!("cargo:warning={err}, compiling FFmpeg from source");
         fs::remove_dir_all(dist).expect("failed to remove incompatible FFmpeg libraries");
         return false;
@@ -309,23 +347,41 @@ fn run(command: &mut Command) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::check_x264_symbols;
+    use super::{check_build, required_build, x264_build, x265_build};
 
     #[test]
-    fn matches_linux_and_macos_symbols() {
-        for symbol in ["U x264_encoder_open_163", "U _x264_encoder_open_163"] {
-            assert!(check_x264_symbols(symbol, "0.163.3060").is_ok());
-            let err = check_x264_symbols(symbol, "0.164.3108").unwrap_err();
-            assert!(
-                err.to_string()
-                    .contains("requires x264 build 163, installed build is 164")
-            );
+    fn reads_required_builds_on_linux_and_macos() {
+        for symbols in [
+            "U x264_encoder_open_163\nU x265_api_get_199",
+            "_x264_encoder_open_163\n_x265_api_get_199",
+        ] {
+            assert_eq!(required_build(symbols, "x264_encoder_open_"), Some(163));
+            assert_eq!(required_build(symbols, "x265_api_get_"), Some(199));
         }
+        assert_eq!(
+            required_build("U x264_encoder_close", "x264_encoder_open_"),
+            None
+        );
     }
 
     #[test]
-    fn rejects_unverified_builds() {
-        assert!(check_x264_symbols("U x264_encoder_close", "0.164.3108").is_err());
-        assert!(check_x264_symbols("U x264_encoder_open_164", "unknown").is_err());
+    fn reads_installed_builds() {
+        assert_eq!(x264_build("0.164.3108"), Some(164));
+        assert_eq!(x264_build("unknown"), None);
+        let config = "/* X265_BUILD is the soname */\n#define X265_BUILD 217\n";
+        assert_eq!(x265_build(config), Some(217));
+        assert_eq!(x265_build("#define X265_NS x265"), None);
+    }
+
+    #[test]
+    fn accepts_only_the_same_build() {
+        assert!(check_build("x265", Some(217), Some(217)).is_ok());
+        let err = check_build("x265", Some(224), Some(217)).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "FFmpeg requires x265 build 224, installed build is 217"
+        );
+        assert!(check_build("x264", None, Some(164)).is_err());
+        assert!(check_build("x264", Some(164), None).is_err());
     }
 }

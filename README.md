@@ -16,10 +16,10 @@ the [`binaries-<version>` release](https://github.com/dmtrKovalenko/rust-ffmpeg-
 and compiles FFmpeg from source when there is no compatible archive. Archives are built by
 `.github/workflows/binaries.yml` for macOS (arm64, x86_64) and Linux (x86_64, arm64) with the
 codec sets fframes uses. External codec libraries (x264, x265) still come from the system.
-For x264, the build script checks the encoder symbol required by `libavcodec.a` using
-`nm -u` (override with `NM`) against the build number reported by `pkg-config`.
-A mismatch or an unverifiable build triggers a source build against the local x264.
-An archive with its own `lib/libx264.a` links with that one and skips the check.
+x264 and x265 put their ABI build into a symbol name, so the build script compares the symbols
+required by `libavcodec.a` (read with `nm -u`, override with `NM`) with the installed builds.
+A mismatch or an unverifiable build triggers a source build against the local libraries.
+An archive with its own `lib/libx264.a` or `lib/libx265.a` links with that one and skips the check.
 
 - `FFMPEG_FORCE_BUILD=1` always compiles from source (so do `FFMPEG_MARCH`/`FFMPEG_MTUNE`, the
   archives are compiled with `build-portable`).
