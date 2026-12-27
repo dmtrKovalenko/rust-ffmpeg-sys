@@ -112,6 +112,11 @@ fn check_x264(dist: &Path) -> io::Result<()> {
     if env::var_os("CARGO_FEATURE_BUILD_LIB_X264").is_none() {
         return Ok(());
     }
+    // An archive that carries its own static x264 links with that one: `dist/lib` comes before
+    // the system's libraries, so the installed version doesn't matter.
+    if dist.join("lib/libx264.a").is_file() {
+        return Ok(());
+    }
     let x264 = pkg_config::Config::new()
         .cargo_metadata(false)
         .probe("x264")

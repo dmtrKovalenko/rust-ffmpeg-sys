@@ -19,6 +19,7 @@ codec sets fframes uses. External codec libraries (x264, x265) still come from t
 For x264, the build script checks the encoder symbol required by `libavcodec.a` using
 `nm -u` (override with `NM`) against the build number reported by `pkg-config`.
 A mismatch or an unverifiable build triggers a source build against the local x264.
+An archive with its own `lib/libx264.a` links with that one and skips the check.
 
 - `FFMPEG_FORCE_BUILD=1` always compiles from source (so do `FFMPEG_MARCH`/`FFMPEG_MTUNE`, the
   archives are compiled with `build-portable`).
