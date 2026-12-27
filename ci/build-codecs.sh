@@ -61,6 +61,9 @@ build_x265() {
   if [ "$os" = windows ]; then
     common+=(-G Ninja -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl)
     lib=x265-static.lib
+    # The vectorized algorithms of the MSVC standard library call helpers that its older versions
+    # don't have (__std_max_element_4i).
+    export CXXFLAGS="-D_USE_STD_VECTOR_ALGORITHMS=0"
   else
     lib=libx265.a
   fi

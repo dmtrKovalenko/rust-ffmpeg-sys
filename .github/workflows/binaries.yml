@@ -40,7 +40,8 @@ jobs:
           - { triple: x86_64-apple-darwin, os: macos-15-intel, deployment: "10.13" }
           - { triple: x86_64-unknown-linux-gnu, os: ubuntu-22.04 }
           - { triple: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm }
-          - { triple: x86_64-pc-windows-msvc, os: windows-latest }
+          # Not a newer one: static C++ libraries need at least the Visual Studio they are compiled with
+          - { triple: x86_64-pc-windows-msvc, os: windows-2022 }
         # The features fframes-media turns on (it always adds build, static). Not libvpx: it checks
         # its ABI version when an encoder opens, so an archive compiled against another libvpx
         # links, but fails at run time.
@@ -55,8 +56,8 @@ jobs:
           - { target: { triple: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm }, hardware: "build-videotoolbox" }
           - { target: { triple: aarch64-apple-darwin, os: macos-15, deployment: "11.0" }, hardware: "build-vulkan" }
           - { target: { triple: x86_64-apple-darwin, os: macos-15-intel, deployment: "10.13" }, hardware: "build-vulkan" }
-          - { target: { triple: x86_64-pc-windows-msvc, os: windows-latest }, hardware: "build-videotoolbox" }
-          - { target: { triple: x86_64-pc-windows-msvc, os: windows-latest }, hardware: "build-vulkan" }
+          - { target: { triple: x86_64-pc-windows-msvc, os: windows-2022 }, hardware: "build-videotoolbox" }
+          - { target: { triple: x86_64-pc-windows-msvc, os: windows-2022 }, hardware: "build-vulkan" }
     name: ${{ matrix.target.triple }} [${{ matrix.codecs }} ${{ matrix.hardware }}]
     runs-on: ${{ matrix.target.os }}
     defaults:
@@ -171,7 +172,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel, windows-latest]
+        os: [ubuntu-22.04, ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel, windows-2022, windows-latest]
     name: verify ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     defaults:
