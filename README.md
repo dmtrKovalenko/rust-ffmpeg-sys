@@ -27,6 +27,18 @@ An archive with its own `lib/libx264.a` or `lib/libx265.a` links with that one a
 - `FFMPEG_BINARIES_CACHE` is where downloads are kept (default: the user cache directory).
 - `FFMPEG_BINARIES_EXPORT_DIR` makes a source build write its archive there.
 
+### Releasing
+
+`fframes` is the development branch. To release, bump `version` in `Cargo.toml` and push to
+`fframes-release`:
+
+```sh
+git push origin fframes:fframes-release
+```
+
+CI compiles and uploads the archives, links against them on fresh machines and publishes the
+crate to crates.io. It refuses a version that is already published.
+
 ## Feature flags
 
 In addition to feature flags declared in `Cargo.toml`, this crate performs various compile-time version and feature detections and exposes the results in additional flags. These flags are briefly documented below; run `cargo build -vv` to view more details.
