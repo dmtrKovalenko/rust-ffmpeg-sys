@@ -18,9 +18,9 @@
 //! - `FFMPEG_BINARIES_EXPORT_DIR`: after compiling from source, write the archive and its key to
 //!   this directory (used by CI to produce the binaries).
 //! - `FFMPEG_BINARIES_BUNDLE_LIBS`: static libraries (a path list, like `PATH`) that are copied
-//!   into the archive's `lib/` on export. CI bundles x264 this way: its ABI version is part of
-//!   its symbol names (`x264_encoder_open_165`), so an FFmpeg compiled against one x264 doesn't
-//!   link with another, and the system's x264 differs from machine to machine.
+//!   into the archive's `lib/` on export. CI bundles x264 and x265 this way: their ABI version is
+//!   part of a symbol name (`x264_encoder_open_165`), so an FFmpeg compiled against one x264
+//!   doesn't link with another, and the installed one differs from machine to machine.
 //!
 //! Archives are compiled with the `build-portable` flags, so setting `FFMPEG_MARCH` or
 //! `FFMPEG_MTUNE` compiles from source as well.
@@ -132,10 +132,17 @@ fn check_external_codecs(dist: &Path) -> io::Result<()> {
     // An archive that carries its own static library links with that one: `dist/lib` comes before
     // the system's libraries, so the installed version doesn't matter.
     let from_system = |feature: &str, lib: &str| {
-        env::var_os(feature).is_some() && !dist.join("lib").join(lib).is_file()
+        env::var_os(feature).is_some()
+            && ![
+                format!("lib{lib}.a"),
+                format!("lib{lib}.lib"),
+                format!("{lib}.lib"),
+            ]
+            .iter()
+            .any(|name| dist.join("lib").join(name).is_file())
     };
-    let x264 = from_system("CARGO_FEATURE_BUILD_LIB_X264", "libx264.a");
-    let x265 = from_system("CARGO_FEATURE_BUILD_LIB_X265", "libx265.a");
+    let x264 = from_system("CARGO_FEATURE_BUILD_LIB_X264", "x264");
+    let x265 = from_system("CARGO_FEATURE_BUILD_LIB_X265", "x265");
     if !x264 && !x265 {
         return Ok(());
     }
@@ -211,6 +218,8 @@ fn try_install(dist: &Path) -> bool {
     if env::var_os("FFMPEG_MARCH").is_some()
         || env::var_os("FFMPEG_MTUNE").is_some()
         || env::var_os("FFMPEG_BINARIES_EXPORT_DIR").is_some()
+        // the archives use the dynamic C runtime
+        || (env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") && crt_static())
     {
         return false;
     }
@@ -249,11 +258,7 @@ fn install(url: &str, key: &str, dist: &Path) -> io::Result<()> {
     };
 
     fs::create_dir_all(dist)?;
-    let unpacked = run(Command::new("tar")
-        .arg("-xzf")
-        .arg(&archive)
-        .arg("-C")
-        .arg(dist));
+    let unpacked = run(tar().arg("-xzf").arg(&archive).arg("-C").arg(dist));
     if let Err(err) = unpacked {
         // A broken cached archive must not break every later build.
         let _ = fs::remove_file(&archive);
@@ -335,7 +340,7 @@ pub fn export(dist: &Path) -> io::Result<()> {
         }
     }
     let key = key();
-    run(Command::new("tar")
+    run(tar()
         // pkg-config files hold absolute paths of the build machine
         .arg("--exclude=lib/pkgconfig")
         .arg("-czf")
@@ -345,6 +350,21 @@ pub fn export(dist: &Path) -> io::Result<()> {
         .args(["lib", "include", EXTRALIBS_FILE]))?;
     fs::write(export_dir.join("key.txt"), &key)?;
     fs::write(export_dir.join("tag.txt"), tag())
+}
+
+/// Whether the target links the C runtime statically (`-C target-feature=+crt-static`).
+pub fn crt_static() -> bool {
+    env::var("CARGO_CFG_TARGET_FEATURE")
+        .is_ok_and(|features| features.split(',').any(|feature| feature == "crt-static"))
+}
+
+/// Windows has its own tar. The GNU tar of Git or MSYS2, which may come first in `PATH`, takes
+/// `C:` in a path for a remote host.
+fn tar() -> Command {
+    let system = env::var_os("SystemRoot")
+        .map(|root| PathBuf::from(root).join("System32").join("tar.exe"))
+        .filter(|tar| cfg!(windows) && tar.is_file());
+    Command::new(system.unwrap_or_else(|| "tar".into()))
 }
 
 fn run(command: &mut Command) -> io::Result<()> {

@@ -437,17 +437,9 @@ fn build(sysroot: Option<&str>) -> io::Result<()> {
         }
     }
 
-    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
-        // essential librareis on windowsw
-        println!("cargo:rustc-link-lib=dylib=ole32");
-        println!("cargo:rustc-link-lib=dylib=oleaut32");
-        println!("cargo:rustc-link-lib=dylib=gdi32");
-        println!("cargo:rustc-link-lib=dylib=user32");
-        println!("cargo:rustc-link-lib=dylib=vfw32");
-        println!("cargo:rustc-link-lib=dylib=strmiids");
-        println!("cargo:rustc-link-lib=dylib=bcrypt");
-        println!("cargo:rustc-link-lib=dylib=shlwapi");
-        println!("cargo:rustc-link-lib=dylib=shell32");
+    // cl.exe defaults to the static C runtime, Rust to the dynamic one
+    if cfg!(target_env = "msvc") && !prebuilt::crt_static() {
+        configure.arg("--extra-cflags=-MD");
     }
 
     // for ios/tvos it is required to provide sysroot for both configure and bindgen
@@ -538,6 +530,11 @@ fn build(sysroot: Option<&str>) -> io::Result<()> {
 
     // position independent code
     configure.arg("--enable-pic");
+
+    // the static libraries that go into a prebuilt archive bring their own dependencies
+    if env::var_os("FFMPEG_BINARIES_BUNDLE_LIBS").is_some() {
+        configure.arg("--pkg-config-flags=--static");
+    }
 
     // stop autodetected libraries enabling themselves, causing linking errors
     configure.arg("--disable-autodetect");
@@ -1095,7 +1092,7 @@ fn link_to_libraries(statik: bool, target_os: &str) {
 fn link_search_external_libraries(extra_linker_args: &[String]) {
     let mut search_paths: Vec<PathBuf> = extra_linker_args
         .iter()
-        .filter_map(|flag| flag.strip_prefix("-l"))
+        .filter_map(|flag| external_library(flag))
         .filter_map(|lib| {
             pkg_config::Config::new()
                 .cargo_metadata(false)
@@ -1118,16 +1115,37 @@ fn link_search_external_libraries(extra_linker_args: &[String]) {
     }
 }
 
+/// System libraries of a static FFmpeg on Windows.
+fn link_windows_libraries() {
+    for lib in [
+        "ole32", "oleaut32", "gdi32", "user32", "vfw32", "strmiids", "bcrypt", "shlwapi", "shell32",
+    ] {
+        println!("cargo:rustc-link-lib=dylib={lib}");
+    }
+}
+
+/// The library name of a linker argument in `EXTRALIBS`: `-lx264`, or `libx264.lib` with MSVC.
+fn external_library(flag: &str) -> Option<&str> {
+    flag.strip_prefix("-l")
+        .filter(|name| !name.starts_with("ibpath:"))
+        .or_else(|| flag.strip_suffix(".lib"))
+}
+
 fn main() {
     println!("cargo:rerun-if-env-changed=FFMPEG_DIR");
     prebuilt::rerun_if_env_changed();
 
-    let statik = env::var("CARGO_FEATURE_STATIC").is_ok();
     let ffmpeg_major_version: u32 = env!("CARGO_PKG_VERSION_MAJOR").parse().unwrap();
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap();
+    // On Windows an FFmpeg chosen with FFMPEG_DIR (usually a shared build) wins over `build`.
+    let build_ffmpeg = env::var("CARGO_FEATURE_BUILD").is_ok();
+    let use_ffmpeg_dir =
+        build_ffmpeg && target_os == "windows" && env::var_os("FFMPEG_DIR").is_some();
+    let build_ffmpeg = build_ffmpeg && !use_ffmpeg_dir;
+    let statik = env::var("CARGO_FEATURE_STATIC").is_ok() && !use_ffmpeg_dir;
 
     let sysroot = find_sysroot();
-    let include_paths: Vec<PathBuf> = if env::var("CARGO_FEATURE_BUILD").is_ok() {
+    let include_paths: Vec<PathBuf> = if build_ffmpeg {
         println!(
             "cargo:rustc-link-search=native={}",
             search().join("lib").to_string_lossy()
@@ -1140,6 +1158,10 @@ fn main() {
             prebuilt::save_extralibs(&source().join("ffbuild/config.mak"), &search())
                 .expect("failed to save EXTRALIBS");
             prebuilt::export(&search()).expect("failed to export the FFmpeg binaries");
+        }
+
+        if target_os == "windows" {
+            link_windows_libraries();
         }
 
         // Check additional required libraries.
@@ -1176,8 +1198,7 @@ fn main() {
 
             extra_linker_args
                 .iter()
-                .filter(|flag| flag.starts_with("-l"))
-                .map(|lib| &lib[2..])
+                .filter_map(|flag| external_library(flag))
                 .for_each(|lib| println!("cargo:rustc-link-lib={lib}"));
 
             let mut missing_search_path = false;

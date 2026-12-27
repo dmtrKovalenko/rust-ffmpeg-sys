@@ -1,13 +1,16 @@
-# Releases the crate: a push to `fframes-release` compiles FFmpeg for the common targets and
-# feature sets, uploads the archives to the `binaries-<crate version>` release, where the build
-# script downloads them from (see build_prebuilt.rs), and then publishes the crate to crates.io.
-# Started by hand on another branch, it only compiles and links, without a release.
+# Releases the crate. A push to `fframes-release`
+# 1. compiles static x264, x265 and FFmpeg for the common targets and feature sets,
+# 2. links and runs the tests with the archives on machines without x264, x265 and FFmpeg,
+# 3. uploads the archives to the `binaries-<crate version>` release, where the build script
+#    downloads them from (see build_prebuilt.rs), and publishes the crate to crates.io.
+# On `binaries-test` it stops after the second step.
 name: binaries
 on:
   workflow_dispatch:
   push:
     branches:
       - fframes-release
+      - binaries-test
 
 permissions:
   contents: read
@@ -18,46 +21,17 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/fframes-release' }}
 
 jobs:
-  release:
+  # Users of a published version download its archives, they must not change any more.
+  version:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    outputs:
-      tag: ${{ steps.version.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
-      - id: version
-        run: |
-          version="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "tag=binaries-$version" >> "$GITHUB_OUTPUT"
-      # Users of a published version download its archives, they must not change any more.
       - name: Check that the version is not published yet
         if: github.ref == 'refs/heads/fframes-release'
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          status="$(curl -s -o /dev/null -w '%{http_code}' --retry 3 -A "ffmpeg-sys-fframes-release" \
-            "https://crates.io/api/v1/crates/ffmpeg-sys-fframes/$VERSION")"
-          case "$status" in
-            404) ;;
-            200) echo "::error::$VERSION is already on crates.io, bump the version in Cargo.toml"; exit 1 ;;
-            *) echo "::error::crates.io answered $status"; exit 1 ;;
-          esac
-      - name: Create the release
-        if: github.ref == 'refs/heads/fframes-release'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.version.outputs.tag }}
-        run: |
-          gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" \
-            --target "$GITHUB_SHA" --prerelease --title "$TAG" \
-            --notes "Prebuilt static FFmpeg libraries downloaded by the ffmpeg-sys-fframes build script."
+        run: ci/check-unpublished.sh
 
   build:
-    needs: release
-    permissions:
-      contents: write
+    needs: version
     strategy:
       fail-fast: false
       matrix:
@@ -66,6 +40,7 @@ jobs:
           - { triple: x86_64-apple-darwin, os: macos-15-intel, deployment: "10.13" }
           - { triple: x86_64-unknown-linux-gnu, os: ubuntu-22.04 }
           - { triple: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm }
+          - { triple: x86_64-pc-windows-msvc, os: windows-latest }
         # The features fframes-media turns on (it always adds build, static). Not libvpx: it checks
         # its ABI version when an encoder opens, so an archive compiled against another libvpx
         # links, but fails at run time.
@@ -80,41 +55,51 @@ jobs:
           - { target: { triple: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm }, hardware: "build-videotoolbox" }
           - { target: { triple: aarch64-apple-darwin, os: macos-15, deployment: "11.0" }, hardware: "build-vulkan" }
           - { target: { triple: x86_64-apple-darwin, os: macos-15-intel, deployment: "10.13" }, hardware: "build-vulkan" }
+          - { target: { triple: x86_64-pc-windows-msvc, os: windows-latest }, hardware: "build-videotoolbox" }
+          - { target: { triple: x86_64-pc-windows-msvc, os: windows-latest }, hardware: "build-vulkan" }
     name: ${{ matrix.target.triple }} [${{ matrix.codecs }} ${{ matrix.hardware }}]
     runs-on: ${{ matrix.target.os }}
+    defaults:
+      run:
+        shell: ${{ startsWith(matrix.target.os, 'windows') && 'msys2 {0}' || 'bash' }}
     env:
       MACOSX_DEPLOYMENT_TARGET: ${{ matrix.target.deployment }}
       FFMPEG_BINARIES_EXPORT_DIR: ${{ github.workspace }}/export
+      CODECS: ${{ matrix.codecs }}
+      FEATURES: build,static,build-portable,${{ matrix.codecs }},${{ matrix.hardware }}
+      TARGET: ${{ matrix.target.triple }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
 
       - name: Install dependencies (macOS)
         if: runner.os == 'macOS'
-        run: brew install nasm pkg-config x265
+        run: brew install nasm pkg-config
 
       - name: Install dependencies (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends nasm pkg-config clang libx265-dev
+          sudo apt-get install -y --no-install-recommends nasm pkg-config clang
 
-      # x264 puts its ABI version in its symbol names (x264_encoder_open_165), so an FFmpeg
-      # compiled against the runner's x264 doesn't link with the x264 of another system. The
-      # archive carries its own static x264 instead, which the linker finds before the system's.
-      - name: Compile x264
-        if: contains(matrix.features, 'x264')
-        env:
-          X264_REV: b35605ace3ddf7c1a5d67a2eb553f034aef41d55 # stable, 0.165.3222
+      - name: Set up MSVC
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Set up MSYS2
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          path-type: inherit
+          install: make diffutils pkgconf mingw-w64-ucrt-x86_64-nasm
+
+      # The `link` of coreutils hides the linker of MSVC.
+      - name: Prepare the shell (Windows)
+        if: runner.os == 'Windows'
         run: |
-          git init -q x264
-          git -C x264 fetch -q --depth 1 https://code.videolan.org/videolan/x264.git "$X264_REV"
-          git -C x264 checkout -q FETCH_HEAD
-          cd x264
-          ./configure --prefix="$GITHUB_WORKSPACE/external" --enable-static --enable-pic --disable-cli --disable-opencl
-          make -j"$(getconf _NPROCESSORS_ONLN)" install-lib-static
-          echo "PKG_CONFIG_PATH=$GITHUB_WORKSPACE/external/lib/pkgconfig" >> "$GITHUB_ENV"
-          echo "FFMPEG_BINARIES_BUNDLE_LIBS=$GITHUB_WORKSPACE/external/lib/libx264.a" >> "$GITHUB_ENV"
+          rm -f /usr/bin/link.exe
+          echo 'LIBCLANG_PATH=C:\Program Files\LLVM\bin' >> "$GITHUB_ENV"
 
       # FFmpeg needs newer headers than Ubuntu 22.04 has. It loads the Vulkan library at run time.
       - name: Install the Vulkan headers
@@ -123,73 +108,110 @@ jobs:
           git clone -q --depth 1 -b vulkan-sdk-1.4.357.0 https://github.com/KhronosGroup/Vulkan-Headers.git "$RUNNER_TEMP/vulkan-headers"
           sudo cp -r "$RUNNER_TEMP/vulkan-headers/include/." /usr/local/include/
 
+      # x264 and x265 put their ABI version in their symbol names (x264_encoder_open_165), so an
+      # FFmpeg compiled against the runner's x264 doesn't link with the x264 of another system. The
+      # archive carries its own static ones instead, which the linker finds before the system's.
+      - name: Compile x264 and x265
+        if: matrix.codecs != ''
+        run: |
+          codecs=()
+          case "$CODECS" in *x264*) codecs+=(x264) ;; esac
+          case "$CODECS" in *x265*) codecs+=(x265) ;; esac
+          ci/build-codecs.sh external "${codecs[@]}"
+          libs=()
+          for lib in external/lib/*.a external/lib/*.lib; do
+            if [ -f "$lib" ]; then libs+=("$PWD/$lib"); fi
+          done
+          bundle="$(IFS=:; echo "${libs[*]}")"
+          if [ "$RUNNER_OS" = Windows ]; then bundle="$(cygpath -wp "$bundle")"; fi
+          echo "FFMPEG_BINARIES_BUNDLE_LIBS=$bundle" >> "$GITHUB_ENV"
+          echo "PKG_CONFIG_PATH=$PWD/external/lib/pkgconfig" >> "$GITHUB_ENV"
+
       - name: Compile FFmpeg
-        run: cargo build --release --target ${{ matrix.target.triple }} --features "build,static,build-portable,${{ matrix.codecs }},${{ matrix.hardware }}"
+        run: cargo build --release --target "$TARGET" --features "$FEATURES"
 
       - name: Link the tests against it
-        run: cargo test --release --target ${{ matrix.target.triple }} --features "build,static,build-portable,${{ matrix.codecs }},${{ matrix.hardware }}"
+        run: cargo test --release --target "$TARGET" --features "$FEATURES"
 
-      - name: Upload
-        if: github.ref == 'refs/heads/fframes-release'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.release.outputs.tag }}
+      - name: Check the archive
+        id: archive
         run: |
-          test "$(cat export/tag.txt)" = "$TAG"
-          gh release upload "$TAG" export/ffmpeg-*.tar.gz --clobber
+          version="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
+          test "$(cat export/tag.txt)" = "binaries-$version"
+          key="$(cat export/key.txt)"
+          contents="$(cd export && tar -tzf "ffmpeg-$key.tar.gz")"
+          for codec in x264 x265; do
+            case "$CODECS" in *$codec*) grep -E "^lib/(lib)?$codec\.(a|lib)" <<< "$contents" ;; esac
+          done
+          echo "key=$key" >> "$GITHUB_OUTPUT"
 
-  # Uses the uploaded archives like a project of a user does. Ubuntu 24.04 has another x264 than
-  # the 22.04 runners that compile the archives, so this also covers the fallback to the source.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ffmpeg-${{ steps.archive.outputs.key }}
+          path: export/ffmpeg-*.tar.gz
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+
+  # Uses the archives like a project of a user does, on machines without x264, x265 and FFmpeg.
   verify:
-    needs: [release, build]
-    if: github.ref == 'refs/heads/fframes-release'
+    needs: build
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: ubuntu-24.04, features: "", expect: "Using prebuilt FFmpeg binaries" }
-          - { os: ubuntu-24.04, features: "build-lib-x264,build-lib-x265,build-license-gpl", expect: "FFmpeg requires x264 build" }
-          - { os: ubuntu-24.04, features: "build-lib-x265,build-license-gpl", expect: "Using prebuilt FFmpeg binaries" }
-          - { os: ubuntu-24.04, features: "build-vulkan", expect: "Using prebuilt FFmpeg binaries" }
-          - { os: macos-15, features: "build-lib-x264,build-license-gpl,build-videotoolbox", expect: "Using prebuilt FFmpeg binaries" }
-    name: verify ${{ matrix.os }} [${{ matrix.features }}]
+        os: [ubuntu-22.04, ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel, windows-latest]
+    name: verify ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Install dependencies (macOS)
-        if: runner.os == 'macOS'
-        run: brew install nasm pkg-config x264
       - name: Install dependencies (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends nasm pkg-config clang libx264-dev libx265-dev
-      - name: Link the tests
-        shell: bash
-        env:
-          EXPECT: ${{ matrix.expect }}
-        run: |
-          cargo test --features "build,static,build-portable,${{ matrix.features }}" 2>&1 | tee test.log
-          grep -F "$EXPECT" test.log
+          sudo apt-get install -y --no-install-recommends clang
+      - uses: actions/download-artifact@v4
+        with:
+          path: archives
+          merge-multiple: true
+      - name: Link and run the tests with every archive of this target
+        run: ci/verify-archives.sh archives
 
   publish:
-    needs: [release, build, verify]
+    needs: verify
     if: github.ref == 'refs/heads/fframes-release'
     runs-on: ubuntu-latest
-    # crates.io trusted publishing: the job proves its identity with an OIDC token, not a secret
     permissions:
-      contents: read
-      id-token: write
+      contents: write # the release with the archives
+      id-token: write # crates.io trusted publishing: an OIDC token instead of a secret
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pkg-config clang
+          sudo apt-get install -y --no-install-recommends clang
+      - uses: actions/download-artifact@v4
+        with:
+          path: archives
+          merge-multiple: true
+      # Again, because a failed job can be started again after the crate was published.
+      - run: ci/check-unpublished.sh
+      - name: Upload the archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="binaries-$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
+          gh release view "$tag" > /dev/null 2>&1 || gh release create "$tag" \
+            --target "$GITHUB_SHA" --prerelease --title "$tag" \
+            --notes "Prebuilt static FFmpeg libraries downloaded by the ffmpeg-sys-fframes build script."
+          gh release upload "$tag" archives/ffmpeg-*.tar.gz --clobber
       - id: auth
         uses: rust-lang/crates-io-auth-action@v1
+      # Compiles the packaged crate with an archive downloaded from the release first.
       - name: Publish
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}

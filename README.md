@@ -14,12 +14,16 @@ A word on versioning: major and minor versions track major and minor versions of
 build script first downloads a static FFmpeg matching the target and the enabled features from
 the [`binaries-<version>` release](https://github.com/dmtrKovalenko/rust-ffmpeg-sys/releases)
 and compiles FFmpeg from source when there is no compatible archive. Archives are built by
-`.github/workflows/binaries.yml` for macOS (arm64, x86_64) and Linux (x86_64, arm64) with the
-codec sets fframes uses. External codec libraries (x264, x265) still come from the system.
-x264 and x265 put their ABI build into a symbol name, so the build script compares the symbols
-required by `libavcodec.a` (read with `nm -u`, override with `NM`) with the installed builds.
-A mismatch or an unverifiable build triggers a source build against the local libraries.
-An archive with its own `lib/libx264.a` or `lib/libx265.a` links with that one and skips the check.
+`.github/workflows/binaries.yml` for macOS (arm64, x86_64), Linux (x86_64, arm64) and Windows
+(x86_64, MSVC) with the codec sets fframes uses. They carry static x264 and x265, so neither has
+to be installed.
+
+x264 and x265 put their ABI build into a symbol name. When an archive comes without them, the build
+script compares the symbols required by `libavcodec.a` (read with `nm -u`, override with `NM`) with
+the installed builds. A mismatch or an unverifiable build triggers a source build.
+
+On Windows `FFMPEG_DIR` wins over the `build` feature and links the shared FFmpeg in that directory.
+Compiling from source there needs an MSYS2 shell with the MSVC tools in `PATH`.
 
 - `FFMPEG_FORCE_BUILD=1` always compiles from source (so do `FFMPEG_MARCH`/`FFMPEG_MTUNE`, the
   archives are compiled with `build-portable`).
@@ -37,8 +41,9 @@ An archive with its own `lib/libx264.a` or `lib/libx265.a` links with that one a
 git push origin fframes:fframes-release
 ```
 
-CI compiles and uploads the archives, links against them on fresh machines and publishes the
-crate to crates.io. It refuses a version that is already published.
+CI compiles the archives, runs the tests with each of them on machines without x264, x265 and
+FFmpeg, uploads them and publishes the crate to crates.io. It refuses a version that is already
+published. A push to `binaries-test` does the same without uploading or publishing anything.
 
 ## Feature flags
 
