@@ -98,6 +98,7 @@ build_x265() {
   case "$os" in
     macos) runtime="-lc++" ;;
     linux) runtime="-lstdc++ -lm -lpthread -ldl" ;;
+    windows) runtime="-ladvapi32" ;; # the registry, MSVC adds the C++ runtime itself
   esac
   cat >"$prefix/lib/pkgconfig/x265.pc" <<EOF
 prefix=$prefix
