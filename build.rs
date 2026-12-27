@@ -690,6 +690,8 @@ fn build(sysroot: Option<&str>) -> io::Result<()> {
     if env::var("CARGO_FEATURE_BUILD_NVIDIA").is_ok()
         && matches!(target_os.as_str(), "linux" | "windows")
     {
+        // cuda, cuvid and nvenc need the nv-codec-headers, which --disable-autodetect leaves off
+        configure.arg("--enable-ffnvcodec");
         configure.arg("--enable-libnpp");
         configure.arg("--enable-cuda-nvcc");
         configure.arg("--enable-cuvid");
@@ -747,6 +749,8 @@ fn build(sysroot: Option<&str>) -> io::Result<()> {
     // other external libraries
     enable!(configure, "BUILD_LIB_DRM", "libdrm");
     enable!(configure, "BUILD_NVENC", "nvenc");
+    // nvenc needs the nv-codec-headers, which --disable-autodetect leaves off
+    enable!(configure, "BUILD_NVENC", "ffnvcodec");
 
     // configure external protocols
     enable!(configure, "BUILD_LIB_SMBCLIENT", "libsmbclient");
@@ -1014,6 +1018,7 @@ fn check_features(
         ("ffmpeg_8_0", 62, 8),
         ("ffmpeg_8_1", 62, 28),
         ("ffmpeg_9_0", 63, 1),
+        ("ffmpeg_9_1", 63, 22),
     ];
     for &(ffmpeg_version_flag, lavc_version_major, lavc_version_minor) in
         ffmpeg_lavc_versions.iter()
@@ -1218,6 +1223,13 @@ fn main() {
                 "cargo:rustc-link-search=native={}",
                 ffmpeg_dir.join("lib/amd64").to_string_lossy()
             );
+        } else if ffmpeg_dir.join("lib/x64").exists()
+            && env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64")
+        {
+            println!(
+                "cargo:rustc-link-search=native={}",
+                ffmpeg_dir.join("lib/x64").to_string_lossy()
+            );
         } else if ffmpeg_dir.join("lib/armhf").exists()
             && env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("arm")
         {
@@ -1345,13 +1357,12 @@ fn main() {
 
         // Frameworks only available on macOS
         if target_os == "macos" {
-            let macos_frameworks = vec![
-                "AppKit",
-                "OpenCL",
-                "OpenGL",
-                "QTKit",
-                "VideoDecodeAcceleration",
-            ];
+            let mut macos_frameworks =
+                vec!["AppKit", "OpenCL", "OpenGL", "VideoDecodeAcceleration"];
+            // The SDK has QTKit only for x86_64, FFmpeg before 3.4 can still use it there.
+            if env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64") {
+                macos_frameworks.push("QTKit");
+            }
             for f in &macos_frameworks {
                 println!("cargo:rustc-link-lib=framework={f}");
             }
