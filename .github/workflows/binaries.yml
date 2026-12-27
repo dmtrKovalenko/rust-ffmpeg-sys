@@ -127,17 +127,23 @@ jobs:
           bundle="$(IFS=:; echo "${libs[*]}")"
           if [ "$RUNNER_OS" = Windows ]; then bundle="$(cygpath -wp "$bundle")"; fi
           echo "FFMPEG_BINARIES_BUNDLE_LIBS=$bundle" >> "$GITHUB_ENV"
-          echo "PKG_CONFIG_PATH=$PWD/external/lib/pkgconfig" >> "$GITHUB_ENV"
+          export PKG_CONFIG_PATH="$PWD/external/lib/pkgconfig"
+          pkg-config --print-errors --static --cflags --libs "${codecs[@]}"
 
       - name: Compile FFmpeg
-        run: cargo build --release --target "$TARGET" --features "$FEATURES"
+        # Not in GITHUB_ENV, the login shell of MSYS2 overwrites it.
+        run: |
+          export PKG_CONFIG_PATH="$PWD/external/lib/pkgconfig"
+          cargo build --release --target "$TARGET" --features "$FEATURES"
 
       - name: Show the configure log
         if: failure()
         run: find target -name config.log -path '*ffbuild*' -exec tail -n 60 {} +
 
       - name: Link the tests against it
-        run: cargo test --release --target "$TARGET" --features "$FEATURES"
+        run: |
+          export PKG_CONFIG_PATH="$PWD/external/lib/pkgconfig"
+          cargo test --release --target "$TARGET" --features "$FEATURES"
 
       - name: Check the archive
         id: archive
