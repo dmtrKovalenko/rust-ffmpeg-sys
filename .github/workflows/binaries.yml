@@ -100,6 +100,8 @@ jobs:
         run: |
           rm -f /usr/bin/link.exe
           echo 'LIBCLANG_PATH=C:\Program Files\LLVM\bin' >> "$GITHUB_ENV"
+          # MSYS2 turns it into D:\... for cargo, and pkg-config then splits that at the colon
+          echo 'MSYS2_ENV_CONV_EXCL=PKG_CONFIG_PATH' >> "$GITHUB_ENV"
 
       # FFmpeg needs newer headers than Ubuntu 22.04 has. It loads the Vulkan library at run time.
       - name: Install the Vulkan headers
@@ -129,6 +131,10 @@ jobs:
 
       - name: Compile FFmpeg
         run: cargo build --release --target "$TARGET" --features "$FEATURES"
+
+      - name: Show the configure log
+        if: failure()
+        run: find target -name config.log -path '*ffbuild*' -exec tail -n 60 {} +
 
       - name: Link the tests against it
         run: cargo test --release --target "$TARGET" --features "$FEATURES"
